@@ -139,9 +139,14 @@ function positionDot(img) {
   if (!dotElement || !img || !document.body) return;
   const rect = img.getBoundingClientRect();
   const bodyRect = document.body.getBoundingClientRect();
-  const padding = 6, dotWidth = 12;
+  const padding = 6;
+  const dotWidth = 12;
+  let left = rect.right - bodyRect.left + padding;
+  if (rect.right + padding + dotWidth > window.innerWidth) {
+    left = rect.right - bodyRect.left - padding - dotWidth;
+  }
   dotElement.style.top = `${rect.top - bodyRect.top + padding}px`;
-  dotElement.style.left = `${rect.right - bodyRect.left - padding - dotWidth}px`;
+  dotElement.style.left = `${left}px`;
 }
 
 function hideDot() {
@@ -449,19 +454,20 @@ function createStitchOverlay() {
         gap: 8px;
       }
       .badge {
-        display: grid;
-        width: 24px;
-        height: 24px;
-        place-items: center;
+        display: block;
+        width: 8px;
+        height: 8px;
         border-radius: 50%;
+        border: 2px solid #ffffff;
         background: #39d98a;
-        color: #06140b;
-        font-size: 15px;
-        font-weight: 900;
+        box-shadow: 0 1px 4px rgba(0,0,0,.35), 0 0 7px rgba(57,217,138,.55);
         transform: scale(0);
         transition: transform 180ms cubic-bezier(.2,1.4,.35,1);
       }
-      .badge.is-visible { transform: scale(1); }
+      .badge.is-visible {
+        transform: scale(1.65);
+        box-shadow: 0 1px 4px rgba(0,0,0,.35), 0 0 12px rgba(57,217,138,1);
+      }
       .result-stage {
         position: relative;
         height: 208px;
@@ -537,7 +543,7 @@ function createStitchOverlay() {
               <p class="eyebrow">RESULT</p>
               <h2>完整拼接图</h2>
             </div>
-            <div class="badge" aria-live="polite">✓</div>
+            <div class="badge" aria-live="polite" title="复制成功"></div>
           </div>
           <div class="result-stage">
             <img class="result-preview" alt="">
