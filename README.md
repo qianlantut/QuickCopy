@@ -9,8 +9,6 @@ Chrome 本地解压扩展，包含网页图片快捷复制和页面内悬浮拼�
 - `assets/`：扩展图标等静态资源。
 - `native/`：Windows 本地 Python 服务、拼接算法和依赖清单。
 - `scripts/`：辅助启动脚本。
-- `legacy/`：旧版 Gradio 工具和已废弃的 side panel 版本，仅作备份。
-- `logs/`：历史日志；新日志会写入 `native/server.log`，不纳入 Git。
 
 ## 使用
 
