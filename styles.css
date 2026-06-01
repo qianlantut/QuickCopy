@@ -1,0 +1,31 @@
+.image-copy-dot {
+  position: absolute !important;
+  z-index: 2147483647 !important;
+  pointer-events: none !important;
+  width: 12px !important;
+  height: 12px !important;
+  border-radius: 50% !important;
+  border: 2px solid #ffffff !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 0 6px rgba(0, 122, 255, 0.4) !important;
+  background-color: #007aff !important;
+  box-sizing: border-box !important;
+  transition: background-color 0.2s ease, transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275), box-shadow 0.2s ease, opacity 0.2s ease !important;
+  transform: scale(0) !important;
+  opacity: 0 !important;
+}
+
+.image-copy-dot.visible {
+  transform: scale(1) !important;
+  opacity: 1 !important;
+}
+
+.image-copy-dot.blue {
+  background-color: #007aff !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 0 10px rgba(0, 122, 255, 0.8) !important;
+}
+
+.image-copy-dot.green {
+  background-color: #34c759 !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 0 12px rgba(52, 199, 89, 1.0) !important;
+  transform: scale(1.4) !important;
+}

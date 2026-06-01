@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>图块拼接</title>
+    <link rel="stylesheet" href="sidepanel.css">
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">LOCAL STITCH</p>
+          <h1>图块拼接</h1>
+        </div>
+        <span id="serviceStatus" class="status-pill is-idle">待机</span>
+      </header>
+
+      <section class="drop-grid" aria-label="图片输入">
+        <button id="backgroundDrop" class="drop-zone is-active" type="button" data-slot="background">
+          <span class="drop-title">背景图</span>
+          <span class="drop-hint">Ctrl+V / 拖放 / 双击选文件</span>
+          <img id="backgroundPreview" alt="">
+        </button>
+        <button id="cropDrop" class="drop-zone" type="button" data-slot="crop">
+          <span class="drop-title">分割图</span>
+          <span class="drop-hint">Ctrl+V / 拖放 / 双击选文件</span>
+          <img id="cropPreview" alt="">
+        </button>
+      </section>
+
+      <section class="controls" aria-label="拼接控制">
+        <label class="ratio-control">
+          <span>匹配严格度</span>
+          <input id="ratioInput" type="range" min="0.5" max="0.9" step="0.05" value="0.75">
+          <output id="ratioValue">0.75</output>
+        </label>
+        <button id="stitchButton" class="primary-button" type="button" disabled>拼接</button>
+      </section>
+
+      <section class="result-panel" aria-label="拼接结果">
+        <div class="result-head">
+          <div>
+            <p class="eyebrow">RESULT</p>
+            <h2>完整拼接图</h2>
+          </div>
+          <div id="copyBadge" class="copy-badge" aria-live="polite">✓</div>
+        </div>
+        <div id="resultStage" class="result-stage" tabindex="0">
+          <img id="resultPreview" alt="">
+          <p id="emptyResult" class="empty-result">结果会显示在这里</p>
+        </div>
+        <p id="metaLine" class="meta-line">等待两张图片。</p>
+        <div class="result-actions">
+          <button id="copyButton" class="ghost-button" type="button" disabled>复制</button>
+          <button id="downloadButton" class="ghost-button" type="button" disabled>导出 PNG</button>
+        </div>
+      </section>
+
+      <input id="fileInput" class="file-input" type="file" accept="image/*">
+    </main>
+
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

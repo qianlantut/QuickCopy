@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "图片快捷复制与拼接工具",
+  "version": "1.5.0",
+  "description": "鼠标悬停图片 Ctrl+C 快捷复制，并提供侧边栏图块自动拼接工具。",
+  "icons": {
+    "128": "icon.png"
+  },
+  "action": {
+    "default_title": "打开图块拼接工具"
+  },
+  "permissions": [
+    "activeTab",
+    "clipboardWrite",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "commands": {
+    "open-stitch-panel": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "windows": "Ctrl+Shift+Y"
+      },
+      "description": "打开图块拼接侧边栏"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["styles.css"],
+      "all_frames": true
+    }
+  ]
+}
