@@ -6,6 +6,7 @@ console.log('[图片快捷复制] v1.4.0 内容脚本加载成功 (支持本地�
 let hoveredImage = null;
 let hoveredImagePngPromise = null;
 let hoveredImageBase64 = null;
+let activeCopyTarget = null;
 let dotElement = null;
 let successTimeout = null;
 
@@ -19,9 +20,16 @@ document.addEventListener('mouseover', (e) => {
     if (hoveredImage !== target) {
       hoveredImage = target;
       hoveredImageBase64 = null;
+      hoveredImagePngPromise = null;
+      activeCopyTarget = null;
       const src = target.src;
       if (src) {
         hoveredImagePngPromise = prefetchAndConvert(src);
+        activeCopyTarget = {
+          type: 'page',
+          element: target,
+          pngPromise: hoveredImagePngPromise,
+        };
       }
     }
     showDot(target);
@@ -34,6 +42,9 @@ document.addEventListener('mouseout', (e) => {
     hoveredImage = null;
     hoveredImagePngPromise = null;
     hoveredImageBase64 = null;
+    if (activeCopyTarget?.type === 'page' && activeCopyTarget.element === target) {
+      activeCopyTarget = null;
+    }
     hideDot();
   }
 });
@@ -49,37 +60,18 @@ window.addEventListener('resize', () => {
 // ==================== Ctrl+C 快捷键 ====================
 document.addEventListener('keydown', (e) => {
   const isCopyKey = (e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'c' || e.code === 'KeyC');
-  if (isCopyKey && isStitchOverlayVisible() && stitchState.pointerInside) return;
 
-  if (isCopyKey && hoveredImage && hoveredImagePngPromise) {
+  if (isCopyKey && activeCopyTarget) {
     console.log('[图片快捷复制] ✅ 检测到 Ctrl+C，启动双线分发策略');
     e.preventDefault();
     e.stopPropagation();
 
-    const img = hoveredImage;
-    const pngPromise = hoveredImagePngPromise;
-
-    // === 策略 1: 安全上下文 (HTTPS) 下直接使用原生现代剪贴板 API ===
-    if (window.isSecureContext && navigator.clipboard && window.ClipboardItem) {
-      console.log('--> 环境检测: HTTPS 安全上下文，直接调用原生 navigator.clipboard.write');
-      pngPromise.then(pngBlob => {
-        if (!pngBlob) throw new Error('预解析 Blob 数据为空');
-        return navigator.clipboard.write([
-          new ClipboardItem({ 'image/png': pngBlob })
-        ]);
-      }).then(() => {
-        console.log('[原生通道] 写入剪贴板成功！');
-        triggerSuccessFeedback(img);
-      }).catch(err => {
-        console.error('[原生通道] 写入失败，将尝试降级到本地通道:', err);
-        fallbackToLocalServer(pngPromise, img);
-      });
+    if (activeCopyTarget.type === 'stitch') {
+      copyStitchTarget(activeCopyTarget);
       return;
     }
 
-    // === 策略 2: 非安全上下文 (HTTP) 下直接使用本地直连通道 ===
-    console.log('--> 环境检测: HTTP 页面，触发降级，将调用本地直连中转通道');
-    fallbackToLocalServer(pngPromise, img);
+    copyPageImageTarget(activeCopyTarget);
   }
 }, true);
 
@@ -91,6 +83,33 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 });
 
 // ==================== 本地直连通道逻辑 ====================
+function copyPageImageTarget(target) {
+  const img = target.element;
+  const pngPromise = target.pngPromise;
+
+  // === 策略 1: 安全上下文 (HTTPS) 下直接使用原生现代剪贴板 API ===
+  if (window.isSecureContext && navigator.clipboard && window.ClipboardItem) {
+    console.log('--> 环境检测: HTTPS 安全上下文，直接调用原生 navigator.clipboard.write');
+    pngPromise.then(pngBlob => {
+      if (!pngBlob) throw new Error('预解析 Blob 数据为空');
+      return navigator.clipboard.write([
+        new ClipboardItem({ 'image/png': pngBlob })
+      ]);
+    }).then(() => {
+      console.log('[原生通道] 写入剪贴板成功！');
+      triggerSuccessFeedback(img);
+    }).catch(err => {
+      console.error('[原生通道] 写入失败，将尝试降级到本地通道:', err);
+      fallbackToLocalServer(pngPromise, img);
+    });
+    return;
+  }
+
+  // === 策略 2: 非安全上下文 (HTTP) 下直接使用本地直连通道 ===
+  console.log('--> 环境检测: HTTP 页面，触发降级，将调用本地直连中转通道');
+  fallbackToLocalServer(pngPromise, img);
+}
+
 function fallbackToLocalServer(pngPromise, img) {
   pngPromise.then(pngBlob => {
     if (!pngBlob) throw new Error('预解析 Blob 数据为空');
@@ -253,6 +272,7 @@ const stitchState = {
   result: null,
   comparePercent: 50,
   copyTimer: null,
+  copyDot: null,
   pasteHandledAt: 0,
   localPasteInFlight: false,
 };
@@ -282,11 +302,6 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
-  if (ctrlOrMeta && key === 'c' && stitchState.result && shouldCopyStitchResult()) {
-    event.preventDefault();
-    event.stopPropagation();
-    copyStitchResult();
-  }
 }, true);
 
 function isStitchOverlayVisible() {
@@ -620,6 +635,8 @@ function createStitchOverlay() {
     cropDrop: shadow.querySelector('[data-slot="crop"]'),
     backgroundPreview: shadow.querySelector('.background-preview'),
     cropPreview: shadow.querySelector('.crop-preview'),
+    backgroundDot: shadow.querySelector('[data-slot="background"] .slot-dot'),
+    cropDot: shadow.querySelector('[data-slot="crop"] .slot-dot'),
     fileInput: shadow.querySelector('.file'),
     ratioInput: shadow.querySelector('.ratio-input'),
     ratioValue: shadow.querySelector('.ratio-value'),
@@ -649,21 +666,35 @@ function bindStitchOverlayEvents(ui) {
 
   ui.panel.addEventListener('mouseenter', () => {
     stitchState.pointerInside = true;
+    activeCopyTarget = null;
   });
   ui.panel.addEventListener('mouseleave', () => {
     stitchState.pointerInside = false;
     stitchState.pointerInsideResult = false;
+    clearStitchCopyTarget();
   });
   ui.resultStage.addEventListener('mouseenter', () => {
     stitchState.pointerInsideResult = true;
+    setStitchCopyTarget('result');
+  });
+  ui.resultStage.addEventListener('pointermove', () => {
+    setStitchCopyTarget('result');
   });
   ui.resultStage.addEventListener('mouseleave', () => {
     stitchState.pointerInsideResult = false;
+    clearStitchCopyTarget('result');
   });
 
   for (const zone of ui.zones) {
-    zone.addEventListener('mouseenter', () => setStitchActiveSlot(zone.dataset.slot));
-    zone.addEventListener('pointermove', () => setStitchActiveSlot(zone.dataset.slot));
+    zone.addEventListener('mouseenter', () => {
+      setStitchActiveSlot(zone.dataset.slot);
+      setStitchCopyTarget(zone.dataset.slot);
+    });
+    zone.addEventListener('pointermove', () => {
+      setStitchActiveSlot(zone.dataset.slot);
+      setStitchCopyTarget(zone.dataset.slot);
+    });
+    zone.addEventListener('mouseleave', () => clearStitchCopyTarget(zone.dataset.slot));
     zone.addEventListener('click', () => setStitchActiveSlot(zone.dataset.slot));
     zone.addEventListener('dblclick', () => {
       setStitchActiveSlot(zone.dataset.slot);
@@ -702,8 +733,44 @@ function bindStitchOverlayEvents(ui) {
   bindOverlayDrag(ui);
 }
 
-function shouldCopyStitchResult() {
-  return stitchState.pointerInsideResult;
+function setStitchCopyTarget(slot) {
+  const record = getStitchCopyRecord(slot);
+  if (!record) {
+    activeCopyTarget = null;
+    return;
+  }
+  activeCopyTarget = { type: 'stitch', slot };
+}
+
+function clearStitchCopyTarget(slot = null) {
+  if (activeCopyTarget?.type !== 'stitch') return;
+  if (slot && activeCopyTarget.slot !== slot) return;
+  activeCopyTarget = null;
+}
+
+function getStitchCopyRecord(slot) {
+  if (slot === 'background') {
+    return stitchState.background && {
+      base64: stitchState.background.base64,
+      mimeType: 'image/png',
+      dot: stitchOverlay.backgroundDot,
+    };
+  }
+  if (slot === 'crop') {
+    return stitchState.crop && {
+      base64: stitchState.crop.base64,
+      mimeType: 'image/png',
+      dot: stitchOverlay.cropDot,
+    };
+  }
+  if (slot === 'result') {
+    return stitchState.result && {
+      base64: stitchState.result.base64,
+      mimeType: stitchState.result.mimeType || 'image/png',
+      dot: stitchOverlay.resultDot,
+    };
+  }
+  return null;
 }
 
 function bindOverlayDrag(ui) {
@@ -796,6 +863,7 @@ async function setStitchImageFromDataUrl(slot, dataUrl, name) {
   updateStitchPreview(slot, dataUrl);
   clearStitchResult();
   setStitchActiveSlot(slot === 'background' ? 'crop' : 'background');
+  setStitchCopyTarget(slot);
   setStitchMeta('两张图准备好后点击拼接。');
   refreshStitchControls();
 }
@@ -842,6 +910,7 @@ async function runStitchOverlay() {
     stitchOverlay.resultOverlayPreview.src = stitchState.result.overlayDataUrl;
     stitchOverlay.resultStage.classList.add('has-image');
     setComparePercent(stitchState.comparePercent);
+    if (stitchState.pointerInsideResult) setStitchCopyTarget('result');
     stitchOverlay.copyButton.disabled = false;
     stitchOverlay.downloadButton.disabled = false;
     setStitchInfoMeta(stitchState.result.info);
@@ -855,32 +924,37 @@ async function runStitchOverlay() {
 }
 
 async function copyStitchResult() {
-  if (!stitchState.result) return;
+  await copyStitchTarget({ type: 'stitch', slot: 'result' });
+}
+
+async function copyStitchTarget(target) {
+  const record = getStitchCopyRecord(target.slot);
+  if (!record) return;
 
   try {
-    const blob = await base64ToBlob(stitchState.result.base64, stitchState.result.mimeType);
+    const blob = await base64ToBlob(record.base64, record.mimeType);
     if (navigator.clipboard && window.ClipboardItem) {
       await navigator.clipboard.write([
-        new ClipboardItem({ [stitchState.result.mimeType]: blob }),
+        new ClipboardItem({ [record.mimeType]: blob }),
       ]);
     } else {
-      await copyStitchResultViaLocalServer();
+      await copyStitchBase64ViaLocalServer(record.base64);
     }
-    showStitchCopySuccess();
+    showStitchCopySuccess(record.dot);
   } catch (error) {
     try {
-      await copyStitchResultViaLocalServer();
-      showStitchCopySuccess();
+      await copyStitchBase64ViaLocalServer(record.base64);
+      showStitchCopySuccess(record.dot);
     } catch (fallbackError) {
       setStitchMeta(`复制失败：${fallbackError.message || error.message}`, true);
     }
   }
 }
 
-async function copyStitchResultViaLocalServer() {
+async function copyStitchBase64ViaLocalServer(base64) {
   const response = await fetch(`${STITCH_API_BASE}/copy`, {
     method: 'POST',
-    body: stitchState.result.base64,
+    body: base64,
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
@@ -898,11 +972,16 @@ function downloadStitchResult() {
   link.remove();
 }
 
-function showStitchCopySuccess() {
-  stitchOverlay.resultDot.classList.add('is-green');
+function showStitchCopySuccess(dot) {
+  if (stitchState.copyDot && stitchState.copyDot !== dot) {
+    stitchState.copyDot.classList.remove('is-green');
+  }
+  stitchState.copyDot = dot;
+  dot.classList.add('is-green');
   if (stitchState.copyTimer) clearTimeout(stitchState.copyTimer);
   stitchState.copyTimer = setTimeout(() => {
-    stitchOverlay.resultDot.classList.remove('is-green');
+    dot.classList.remove('is-green');
+    if (stitchState.copyDot === dot) stitchState.copyDot = null;
   }, 1300);
 }
 
@@ -913,6 +992,7 @@ function clearStitchResult() {
   stitchOverlay.copyButton.disabled = true;
   stitchOverlay.downloadButton.disabled = true;
   stitchOverlay.resultDot.classList.remove('is-green');
+  clearStitchCopyTarget('result');
 }
 
 function setComparePercent(value) {
