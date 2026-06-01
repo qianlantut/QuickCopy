@@ -49,7 +49,7 @@ window.addEventListener('resize', () => {
 // ==================== Ctrl+C 快捷键 ====================
 document.addEventListener('keydown', (e) => {
   const isCopyKey = (e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'c' || e.code === 'KeyC');
-  if (isCopyKey && isStitchOverlayVisible()) return;
+  if (isCopyKey && isStitchOverlayVisible() && stitchState.pointerInside) return;
 
   if (isCopyKey && hoveredImage && hoveredImagePngPromise) {
     console.log('[图片快捷复制] ✅ 检测到 Ctrl+C，启动双线分发策略');
@@ -246,6 +246,8 @@ let stitchOverlay = null;
 const stitchState = {
   visible: false,
   activeSlot: 'background',
+  pointerInside: false,
+  pointerInsideResult: false,
   background: null,
   crop: null,
   result: null,
@@ -280,7 +282,7 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
-  if (ctrlOrMeta && key === 'c' && stitchState.result) {
+  if (ctrlOrMeta && key === 'c' && stitchState.result && shouldCopyStitchResult()) {
     event.preventDefault();
     event.stopPropagation();
     copyStitchResult();
@@ -641,6 +643,22 @@ function bindStitchOverlayEvents(ui) {
   ui.close.addEventListener('click', () => {
     stitchState.visible = false;
     ui.host.style.display = 'none';
+    stitchState.pointerInside = false;
+    stitchState.pointerInsideResult = false;
+  });
+
+  ui.panel.addEventListener('mouseenter', () => {
+    stitchState.pointerInside = true;
+  });
+  ui.panel.addEventListener('mouseleave', () => {
+    stitchState.pointerInside = false;
+    stitchState.pointerInsideResult = false;
+  });
+  ui.resultStage.addEventListener('mouseenter', () => {
+    stitchState.pointerInsideResult = true;
+  });
+  ui.resultStage.addEventListener('mouseleave', () => {
+    stitchState.pointerInsideResult = false;
   });
 
   for (const zone of ui.zones) {
@@ -682,6 +700,10 @@ function bindStitchOverlayEvents(ui) {
   ui.copyButton.addEventListener('click', copyStitchResult);
   ui.downloadButton.addEventListener('click', downloadStitchResult);
   bindOverlayDrag(ui);
+}
+
+function shouldCopyStitchResult() {
+  return stitchState.pointerInsideResult;
 }
 
 function bindOverlayDrag(ui) {
