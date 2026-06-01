@@ -504,7 +504,7 @@ function createStitchOverlay() {
       }
       .compare-layer {
         position: absolute;
-        inset: 0;
+        inset: auto;
         overflow: hidden;
         opacity: 0;
       }
@@ -515,10 +515,10 @@ function createStitchOverlay() {
       }
       .compare-layer img {
         position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
+        inset: 0 auto auto 0;
+        object-fit: fill;
+        max-width: none;
+        max-height: none;
       }
       .compare-range {
         position: absolute;
@@ -643,6 +643,7 @@ function createStitchOverlay() {
     stitchButton: shadow.querySelector('.stitch-button'),
     resultStage: shadow.querySelector('.result-stage'),
     resultDot: shadow.querySelector('.result-dot'),
+    resultBaseLayer: shadow.querySelector('.compare-layer.base'),
     resultBasePreview: shadow.querySelector('.result-base-preview'),
     resultOverlayPreview: shadow.querySelector('.result-overlay-preview'),
     resultOverlayLayer: shadow.querySelector('.compare-layer.overlay'),
@@ -726,6 +727,7 @@ function bindStitchOverlayEvents(ui) {
   ui.compareRange.addEventListener('input', () => {
     setComparePercent(Number(ui.compareRange.value));
   });
+  window.addEventListener('resize', fitResultComparison);
 
   ui.stitchButton.addEventListener('click', runStitchOverlay);
   ui.copyButton.addEventListener('click', copyStitchResult);
@@ -795,6 +797,7 @@ function bindOverlayDrag(ui) {
     ui.host.style.left = `${nextLeft}px`;
     ui.host.style.top = `${nextTop}px`;
     ui.host.style.right = 'auto';
+    fitResultComparison();
   });
 
   handle.addEventListener('pointerup', () => {
@@ -909,6 +912,7 @@ async function runStitchOverlay() {
     stitchOverlay.resultBasePreview.src = stitchState.background.dataUrl;
     stitchOverlay.resultOverlayPreview.src = stitchState.result.overlayDataUrl;
     stitchOverlay.resultStage.classList.add('has-image');
+    fitResultComparison();
     setComparePercent(stitchState.comparePercent);
     if (stitchState.pointerInsideResult) setStitchCopyTarget('result');
     stitchOverlay.copyButton.disabled = false;
@@ -1000,7 +1004,44 @@ function setComparePercent(value) {
   stitchState.comparePercent = percent;
   if (!stitchOverlay) return;
   stitchOverlay.compareRange.value = String(percent);
-  stitchOverlay.resultOverlayLayer.style.width = `${percent}%`;
+  if (stitchState.result?.info?.width) {
+    fitResultComparison();
+  } else {
+    stitchOverlay.resultOverlayLayer.style.width = `${percent}%`;
+  }
+}
+
+function fitResultComparison() {
+  if (!stitchOverlay || !stitchState.result?.info) return;
+
+  const stage = stitchOverlay.resultStage;
+  const info = stitchState.result.info;
+  const imageWidth = Number(info.width);
+  const imageHeight = Number(info.height);
+  if (!imageWidth || !imageHeight) return;
+
+  const stageRect = stage.getBoundingClientRect();
+  const availableWidth = stageRect.width;
+  const availableHeight = stageRect.height;
+  const scale = Math.min(availableWidth / imageWidth, availableHeight / imageHeight);
+  const displayWidth = Math.max(1, imageWidth * scale);
+  const displayHeight = Math.max(1, imageHeight * scale);
+  const left = (availableWidth - displayWidth) / 2;
+  const top = (availableHeight - displayHeight) / 2;
+
+  for (const layer of [stitchOverlay.resultBaseLayer, stitchOverlay.resultOverlayLayer]) {
+    layer.style.left = `${left}px`;
+    layer.style.top = `${top}px`;
+    layer.style.height = `${displayHeight}px`;
+  }
+
+  stitchOverlay.resultBaseLayer.style.width = `${displayWidth}px`;
+  stitchOverlay.resultOverlayLayer.style.width = `${displayWidth * (stitchState.comparePercent / 100)}px`;
+
+  for (const image of [stitchOverlay.resultBasePreview, stitchOverlay.resultOverlayPreview]) {
+    image.style.width = `${displayWidth}px`;
+    image.style.height = `${displayHeight}px`;
+  }
 }
 
 function refreshStitchControls() {
