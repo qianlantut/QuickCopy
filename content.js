@@ -404,6 +404,31 @@ function createStitchOverlay() {
       .drop-title, .drop-hint { position: relative; z-index: 1; text-shadow: 0 1px 10px rgba(0,0,0,.8); }
       .drop-title { align-self: start; font-size: 13px; font-weight: 800; }
       .drop-hint { align-self: end; color: #aab1a4; font-size: 11px; }
+      .slot-dot {
+        position: absolute;
+        top: 7px;
+        right: 7px;
+        z-index: 2;
+        width: 8px;
+        height: 8px;
+        border: 2px solid #ffffff;
+        border-radius: 50%;
+        background: #007aff;
+        box-shadow: 0 1px 4px rgba(0,0,0,.35), 0 0 7px rgba(0,122,255,.65);
+        opacity: 0;
+        transform: scale(0);
+        transition: background-color 160ms ease, box-shadow 160ms ease, transform 180ms cubic-bezier(.2,1.4,.35,1), opacity 160ms ease;
+      }
+      .has-image > .slot-dot,
+      .result-stage.has-image > .slot-dot {
+        opacity: 1;
+        transform: scale(1);
+      }
+      .slot-dot.is-green {
+        background: #39d98a;
+        box-shadow: 0 1px 4px rgba(0,0,0,.35), 0 0 12px rgba(57,217,138,1);
+        transform: scale(1.65);
+      }
       .controls {
         display: flex;
         align-items: center;
@@ -449,21 +474,6 @@ function createStitchOverlay() {
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-      }
-      .badge {
-        display: block;
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        border: 2px solid #ffffff;
-        background: #39d98a;
-        box-shadow: 0 1px 4px rgba(0,0,0,.35), 0 0 7px rgba(57,217,138,.55);
-        transform: scale(0);
-        transition: transform 180ms cubic-bezier(.2,1.4,.35,1);
-      }
-      .badge.is-visible {
-        transform: scale(1.65);
-        box-shadow: 0 1px 4px rgba(0,0,0,.35), 0 0 12px rgba(57,217,138,1);
       }
       .result-stage {
         position: relative;
@@ -518,11 +528,13 @@ function createStitchOverlay() {
           <button class="drop-zone is-active" type="button" data-slot="background">
             <span class="drop-title">背景图</span>
             <span class="drop-hint">悬停后 Ctrl+V / 拖放 / 双击选文件</span>
+            <span class="slot-dot" aria-hidden="true"></span>
             <img class="background-preview" alt="">
           </button>
           <button class="drop-zone" type="button" data-slot="crop">
             <span class="drop-title">分割图</span>
             <span class="drop-hint">悬停后 Ctrl+V / 拖放 / 双击选文件</span>
+            <span class="slot-dot" aria-hidden="true"></span>
             <img class="crop-preview" alt="">
           </button>
         </div>
@@ -540,9 +552,9 @@ function createStitchOverlay() {
               <p class="eyebrow">RESULT</p>
               <h2>完整拼接图</h2>
             </div>
-            <div class="badge" aria-live="polite" title="复制成功"></div>
           </div>
           <div class="result-stage">
+            <span class="slot-dot result-dot" aria-hidden="true"></span>
             <img class="result-preview" alt="">
             <p class="empty">结果会显示在这里</p>
           </div>
@@ -574,9 +586,9 @@ function createStitchOverlay() {
     ratioValue: shadow.querySelector('.ratio-value'),
     stitchButton: shadow.querySelector('.stitch-button'),
     resultStage: shadow.querySelector('.result-stage'),
+    resultDot: shadow.querySelector('.result-dot'),
     resultPreview: shadow.querySelector('.result-preview'),
     meta: shadow.querySelector('.meta'),
-    badge: shadow.querySelector('.badge'),
     copyButton: shadow.querySelector('.copy-button'),
     downloadButton: shadow.querySelector('.download-button'),
   };
@@ -818,10 +830,10 @@ function downloadStitchResult() {
 }
 
 function showStitchCopySuccess() {
-  stitchOverlay.badge.classList.add('is-visible');
+  stitchOverlay.resultDot.classList.add('is-green');
   if (stitchState.copyTimer) clearTimeout(stitchState.copyTimer);
   stitchState.copyTimer = setTimeout(() => {
-    stitchOverlay.badge.classList.remove('is-visible');
+    stitchOverlay.resultDot.classList.remove('is-green');
   }, 1300);
 }
 
@@ -830,7 +842,7 @@ function clearStitchResult() {
   stitchOverlay.resultStage.classList.remove('has-image');
   stitchOverlay.copyButton.disabled = true;
   stitchOverlay.downloadButton.disabled = true;
-  stitchOverlay.badge.classList.remove('is-visible');
+  stitchOverlay.resultDot.classList.remove('is-green');
 }
 
 function refreshStitchControls() {
