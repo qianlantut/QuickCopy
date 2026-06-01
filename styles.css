@@ -6,8 +6,8 @@
   height: 8px !important;
   border-radius: 50% !important;
   border: 2px solid #ffffff !important;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 6px rgba(52, 199, 89, 0.45) !important;
-  background-color: #34c759 !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 6px rgba(0, 122, 255, 0.45) !important;
+  background-color: #007aff !important;
   box-sizing: border-box !important;
   transition: background-color 0.2s ease, transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275), box-shadow 0.2s ease, opacity 0.2s ease !important;
   transform: scale(0) !important;
@@ -20,8 +20,8 @@
 }
 
 .image-copy-dot.blue {
-  background-color: #34c759 !important;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 7px rgba(52, 199, 89, 0.55) !important;
+  background-color: #007aff !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 7px rgba(0, 122, 255, 0.65) !important;
 }
 
 .image-copy-dot.green {

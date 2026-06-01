@@ -141,10 +141,7 @@ function positionDot(img) {
   const bodyRect = document.body.getBoundingClientRect();
   const padding = 6;
   const dotWidth = 12;
-  let left = rect.right - bodyRect.left + padding;
-  if (rect.right + padding + dotWidth > window.innerWidth) {
-    left = rect.right - bodyRect.left - padding - dotWidth;
-  }
+  const left = rect.right - bodyRect.left - padding - dotWidth;
   dotElement.style.top = `${rect.top - bodyRect.top + padding}px`;
   dotElement.style.left = `${left}px`;
 }
