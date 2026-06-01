@@ -1,30 +1,38 @@
-// background.js —— v1.5.0
-// 职责：跨域图片下载代理 + 图块拼接侧边栏快捷键入口。
+// background.js —— v1.6.0
+// 职责：跨域图片下载代理 + 图块拼接悬浮窗入口。
 
 console.log('[background] Service Worker 启动');
 
-configureSidePanel();
-
-chrome.runtime.onInstalled.addListener(() => {
-  configureSidePanel();
+chrome.action.onClicked.addListener(() => {
+  toggleStitchOverlayInActiveTab();
 });
-
-function configureSidePanel() {
-  chrome.sidePanel
-    .setPanelBehavior({ openPanelOnActionClick: true })
-    .catch(error => console.error('[sidePanel] 设置点击行为失败:', error));
-}
 
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'open-stitch-panel') return;
-
-  try {
-    const currentWindow = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
-    await chrome.sidePanel.open({ windowId: currentWindow.id });
-  } catch (error) {
-    console.error('[sidePanel] 快捷键打开失败:', error);
-  }
+  await toggleStitchOverlayInActiveTab();
 });
+
+async function toggleStitchOverlayInActiveTab() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) return;
+    await sendToggleMessage(tab.id);
+  } catch (error) {
+    console.error('[stitchOverlay] 打开失败:', error);
+  }
+}
+
+async function sendToggleMessage(tabId) {
+  try {
+    await chrome.tabs.sendMessage(tabId, { action: 'toggleStitchOverlay' });
+  } catch (error) {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content.js'],
+    });
+    await chrome.tabs.sendMessage(tabId, { action: 'toggleStitchOverlay' });
+  }
+}
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   // ===== 跨域图片下载代理 =====

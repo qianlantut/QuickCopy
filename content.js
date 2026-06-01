@@ -49,6 +49,7 @@ window.addEventListener('resize', () => {
 // ==================== Ctrl+C 快捷键 ====================
 document.addEventListener('keydown', (e) => {
   const isCopyKey = (e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'c' || e.code === 'KeyC');
+  if (isCopyKey && isStitchOverlayVisible()) return;
 
   if (isCopyKey && hoveredImage && hoveredImagePngPromise) {
     console.log('[图片快捷复制] ✅ 检测到 Ctrl+C，启动双线分发策略');
@@ -81,6 +82,13 @@ document.addEventListener('keydown', (e) => {
     fallbackToLocalServer(pngPromise, img);
   }
 }, true);
+
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === 'toggleStitchOverlay') {
+    toggleStitchOverlay();
+    sendResponse({ success: true });
+  }
+});
 
 // ==================== 本地直连通道逻辑 ====================
 function fallbackToLocalServer(pngPromise, img) {
@@ -227,4 +235,634 @@ function blobToBase64(blob) {
     reader.onerror = reject;
     reader.readAsDataURL(blob);
   });
+}
+
+// ==================== 页面内悬浮拼接工具 ====================
+const STITCH_API_BASE = 'http://127.0.0.1:5005';
+let stitchOverlay = null;
+
+const stitchState = {
+  visible: false,
+  activeSlot: 'background',
+  background: null,
+  crop: null,
+  result: null,
+  copyTimer: null,
+  pasteHandledAt: 0,
+  localPasteInFlight: false,
+};
+
+document.addEventListener('paste', async (event) => {
+  if (!isStitchOverlayVisible()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  stitchState.pasteHandledAt = Date.now();
+
+  const items = [...(event.clipboardData?.items || [])];
+  const imageItem = items.find(entry => entry.type.startsWith('image/'));
+  await pasteIntoStitchSlot(imageItem ? imageItem.getAsFile() : null);
+}, true);
+
+document.addEventListener('keydown', (event) => {
+  if (!isStitchOverlayVisible()) return;
+
+  const key = event.key.toLowerCase();
+  const ctrlOrMeta = event.ctrlKey || event.metaKey;
+
+  if (ctrlOrMeta && key === 'v') {
+    window.setTimeout(() => {
+      if (Date.now() - stitchState.pasteHandledAt < 350) return;
+      pasteFromWindowsClipboard().catch(() => {});
+    }, 80);
+    return;
+  }
+
+  if (ctrlOrMeta && key === 'c' && stitchState.result) {
+    event.preventDefault();
+    event.stopPropagation();
+    copyStitchResult();
+  }
+}, true);
+
+function isStitchOverlayVisible() {
+  return Boolean(stitchOverlay?.host?.isConnected && stitchState.visible);
+}
+
+function toggleStitchOverlay() {
+  if (!stitchOverlay) createStitchOverlay();
+  stitchState.visible = !stitchState.visible;
+  stitchOverlay.host.style.display = stitchState.visible ? 'block' : 'none';
+  if (stitchState.visible) {
+    setStitchActiveSlot(stitchState.activeSlot);
+    setStitchMeta('鼠标移到左/右区域后直接 Ctrl+V。');
+  }
+}
+
+function createStitchOverlay() {
+  const host = document.createElement('div');
+  host.id = 'image-stitch-overlay-host';
+  host.style.cssText = [
+    'position:fixed',
+    'top:88px',
+    'right:24px',
+    'width:min(430px, calc(100vw - 32px))',
+    'z-index:2147483647',
+    'display:none',
+  ].join(';');
+
+  const shadow = host.attachShadow({ mode: 'open' });
+  shadow.innerHTML = `
+    <style>
+      :host { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      button, input { font: inherit; }
+      .panel {
+        color: #f2f5ec;
+        background:
+          linear-gradient(135deg, rgba(183,255,74,.11), transparent 30%),
+          radial-gradient(circle at 100% 0%, rgba(57,217,138,.16), transparent 36%),
+          #111312;
+        border: 1px solid #343b32;
+        border-radius: 10px;
+        box-shadow: 0 22px 70px rgba(0,0,0,.48);
+        font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+        overflow: hidden;
+      }
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 12px 12px 10px;
+        cursor: move;
+        user-select: none;
+      }
+      .eyebrow {
+        margin: 0 0 3px;
+        color: #b7ff4a;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0;
+      }
+      h1, h2 { margin: 0; font-weight: 750; letter-spacing: 0; }
+      h1 { font-size: 18px; }
+      h2 { font-size: 14px; }
+      .close {
+        width: 30px;
+        height: 30px;
+        border: 1px solid #343b32;
+        border-radius: 7px;
+        background: rgba(255,255,255,.05);
+        color: #f2f5ec;
+        cursor: pointer;
+      }
+      .body { padding: 0 12px 12px; }
+      .drop-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 9px;
+      }
+      .drop-zone {
+        position: relative;
+        display: grid;
+        min-height: 142px;
+        padding: 10px;
+        overflow: hidden;
+        border: 1px solid #343b32;
+        border-radius: 8px;
+        background: linear-gradient(135deg, rgba(255,255,255,.05), rgba(255,255,255,.015)), #191c1a;
+        color: #f2f5ec;
+        cursor: default;
+        text-align: left;
+      }
+      .drop-zone::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border: 2px solid transparent;
+        border-radius: 8px;
+        pointer-events: none;
+        transition: border-color 120ms ease, box-shadow 120ms ease;
+      }
+      .drop-zone.is-active::after,
+      .drop-zone.is-dragging::after {
+        border-color: #b7ff4a;
+        box-shadow: inset 0 0 0 1px rgba(183,255,74,.35);
+      }
+      .drop-zone img, .result-stage img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        opacity: 0;
+        transition: opacity 140ms ease;
+      }
+      .drop-zone.has-image img, .result-stage.has-image img { opacity: 1; }
+      .drop-title, .drop-hint { position: relative; z-index: 1; text-shadow: 0 1px 10px rgba(0,0,0,.8); }
+      .drop-title { align-self: start; font-size: 13px; font-weight: 800; }
+      .drop-hint { align-self: end; color: #aab1a4; font-size: 11px; }
+      .controls {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 9px;
+        margin: 10px 0;
+        padding: 9px;
+        border: 1px solid #343b32;
+        border-radius: 8px;
+        background: #20241f;
+      }
+      .ratio {
+        display: grid;
+        grid-template-columns: auto minmax(80px, 1fr) 34px;
+        align-items: center;
+        gap: 7px;
+        width: 100%;
+        color: #aab1a4;
+        font-size: 12px;
+      }
+      input[type="range"] { accent-color: #b7ff4a; }
+      .primary, .ghost {
+        min-height: 33px;
+        border-radius: 7px;
+        cursor: pointer;
+        font-weight: 800;
+      }
+      .primary {
+        min-width: 70px;
+        border: 0;
+        background: #b7ff4a;
+        color: #101510;
+      }
+      .primary:disabled, .ghost:disabled { cursor: not-allowed; opacity: .42; }
+      .result {
+        padding: 10px;
+        border: 1px solid #343b32;
+        border-radius: 8px;
+        background: rgba(25,28,26,.92);
+      }
+      .result-head, .actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .badge {
+        display: grid;
+        width: 24px;
+        height: 24px;
+        place-items: center;
+        border-radius: 50%;
+        background: #39d98a;
+        color: #06140b;
+        font-size: 15px;
+        font-weight: 900;
+        transform: scale(0);
+        transition: transform 180ms cubic-bezier(.2,1.4,.35,1);
+      }
+      .badge.is-visible { transform: scale(1); }
+      .result-stage {
+        position: relative;
+        height: 208px;
+        margin: 10px 0 8px;
+        overflow: hidden;
+        border: 1px solid #343b32;
+        border-radius: 8px;
+        background: #161816;
+      }
+      .empty {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        margin: 0;
+        place-items: center;
+        color: #aab1a4;
+        font-size: 12px;
+      }
+      .result-stage.has-image .empty { display: none; }
+      .meta {
+        min-height: 32px;
+        margin: 0 0 9px;
+        color: #aab1a4;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .meta.is-error { color: #ff6b5f; }
+      .ghost {
+        flex: 1;
+        border: 1px solid #343b32;
+        background: rgba(255,255,255,.04);
+        color: #f2f5ec;
+      }
+      .file { display: none; }
+      @media (max-width: 380px) {
+        .drop-grid { grid-template-columns: 1fr; }
+        .controls { flex-direction: column; align-items: stretch; }
+        .primary { width: 100%; }
+      }
+    </style>
+    <section class="panel" role="dialog" aria-label="图块拼接悬浮工具">
+      <header class="topbar" data-drag-handle>
+        <div>
+          <p class="eyebrow">FLOAT STITCH</p>
+          <h1>图块拼接</h1>
+        </div>
+        <button class="close" type="button" title="关闭">×</button>
+      </header>
+      <div class="body">
+        <div class="drop-grid">
+          <button class="drop-zone is-active" type="button" data-slot="background">
+            <span class="drop-title">背景图</span>
+            <span class="drop-hint">悬停后 Ctrl+V / 拖放 / 双击选文件</span>
+            <img class="background-preview" alt="">
+          </button>
+          <button class="drop-zone" type="button" data-slot="crop">
+            <span class="drop-title">分割图</span>
+            <span class="drop-hint">悬停后 Ctrl+V / 拖放 / 双击选文件</span>
+            <img class="crop-preview" alt="">
+          </button>
+        </div>
+        <div class="controls">
+          <label class="ratio">
+            <span>匹配严格度</span>
+            <input class="ratio-input" type="range" min="0.5" max="0.9" step="0.05" value="0.75">
+            <output class="ratio-value">0.75</output>
+          </label>
+          <button class="primary stitch-button" type="button" disabled>拼接</button>
+        </div>
+        <div class="result">
+          <div class="result-head">
+            <div>
+              <p class="eyebrow">RESULT</p>
+              <h2>完整拼接图</h2>
+            </div>
+            <div class="badge" aria-live="polite">✓</div>
+          </div>
+          <div class="result-stage">
+            <img class="result-preview" alt="">
+            <p class="empty">结果会显示在这里</p>
+          </div>
+          <p class="meta">鼠标移到左/右区域后直接 Ctrl+V。</p>
+          <div class="actions">
+            <button class="ghost copy-button" type="button" disabled>复制</button>
+            <button class="ghost download-button" type="button" disabled>导出 PNG</button>
+          </div>
+        </div>
+      </div>
+      <input class="file" type="file" accept="image/*">
+    </section>
+  `;
+
+  document.documentElement.appendChild(host);
+
+  const ui = {
+    host,
+    shadow,
+    panel: shadow.querySelector('.panel'),
+    close: shadow.querySelector('.close'),
+    zones: [...shadow.querySelectorAll('.drop-zone')],
+    backgroundDrop: shadow.querySelector('[data-slot="background"]'),
+    cropDrop: shadow.querySelector('[data-slot="crop"]'),
+    backgroundPreview: shadow.querySelector('.background-preview'),
+    cropPreview: shadow.querySelector('.crop-preview'),
+    fileInput: shadow.querySelector('.file'),
+    ratioInput: shadow.querySelector('.ratio-input'),
+    ratioValue: shadow.querySelector('.ratio-value'),
+    stitchButton: shadow.querySelector('.stitch-button'),
+    resultStage: shadow.querySelector('.result-stage'),
+    resultPreview: shadow.querySelector('.result-preview'),
+    meta: shadow.querySelector('.meta'),
+    badge: shadow.querySelector('.badge'),
+    copyButton: shadow.querySelector('.copy-button'),
+    downloadButton: shadow.querySelector('.download-button'),
+  };
+
+  stitchOverlay = ui;
+  bindStitchOverlayEvents(ui);
+}
+
+function bindStitchOverlayEvents(ui) {
+  ui.close.addEventListener('click', () => {
+    stitchState.visible = false;
+    ui.host.style.display = 'none';
+  });
+
+  for (const zone of ui.zones) {
+    zone.addEventListener('mouseenter', () => setStitchActiveSlot(zone.dataset.slot));
+    zone.addEventListener('pointermove', () => setStitchActiveSlot(zone.dataset.slot));
+    zone.addEventListener('click', () => setStitchActiveSlot(zone.dataset.slot));
+    zone.addEventListener('dblclick', () => {
+      setStitchActiveSlot(zone.dataset.slot);
+      ui.fileInput.click();
+    });
+    zone.addEventListener('dragover', (event) => {
+      event.preventDefault();
+      zone.classList.add('is-dragging');
+      setStitchActiveSlot(zone.dataset.slot);
+    });
+    zone.addEventListener('dragleave', () => zone.classList.remove('is-dragging'));
+    zone.addEventListener('drop', async (event) => {
+      event.preventDefault();
+      zone.classList.remove('is-dragging');
+      const file = [...event.dataTransfer.files].find(item => item.type.startsWith('image/'));
+      if (file) await setStitchImageFromFile(zone.dataset.slot, file);
+    });
+  }
+
+  ui.fileInput.addEventListener('change', async () => {
+    const file = ui.fileInput.files[0];
+    if (file) await setStitchImageFromFile(stitchState.activeSlot, file);
+    ui.fileInput.value = '';
+  });
+
+  ui.ratioInput.addEventListener('input', () => {
+    ui.ratioValue.value = Number(ui.ratioInput.value).toFixed(2);
+  });
+
+  ui.stitchButton.addEventListener('click', runStitchOverlay);
+  ui.copyButton.addEventListener('click', copyStitchResult);
+  ui.downloadButton.addEventListener('click', downloadStitchResult);
+  bindOverlayDrag(ui);
+}
+
+function bindOverlayDrag(ui) {
+  const handle = ui.shadow.querySelector('[data-drag-handle]');
+  let drag = null;
+
+  handle.addEventListener('pointerdown', (event) => {
+    drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      left: ui.host.getBoundingClientRect().left,
+      top: ui.host.getBoundingClientRect().top,
+    };
+    handle.setPointerCapture(event.pointerId);
+  });
+
+  handle.addEventListener('pointermove', (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const nextLeft = Math.min(Math.max(8, drag.left + event.clientX - drag.startX), window.innerWidth - 80);
+    const nextTop = Math.min(Math.max(8, drag.top + event.clientY - drag.startY), window.innerHeight - 80);
+    ui.host.style.left = `${nextLeft}px`;
+    ui.host.style.top = `${nextTop}px`;
+    ui.host.style.right = 'auto';
+  });
+
+  handle.addEventListener('pointerup', () => {
+    drag = null;
+  });
+}
+
+function setStitchActiveSlot(slot) {
+  if (!stitchOverlay) return;
+  stitchState.activeSlot = slot;
+  stitchOverlay.backgroundDrop.classList.toggle('is-active', slot === 'background');
+  stitchOverlay.cropDrop.classList.toggle('is-active', slot === 'crop');
+}
+
+function chooseStitchPasteSlot() {
+  if (!stitchState.background) return 'background';
+  if (!stitchState.crop) return 'crop';
+  return stitchState.activeSlot;
+}
+
+async function pasteIntoStitchSlot(file) {
+  const slot = chooseStitchPasteSlot();
+  if (file) {
+    await setStitchImageFromFile(slot, file);
+    return;
+  }
+  await pasteFromWindowsClipboard(slot);
+}
+
+async function pasteFromWindowsClipboard(preferredSlot = chooseStitchPasteSlot()) {
+  if (stitchState.localPasteInFlight) return;
+  stitchState.localPasteInFlight = true;
+  try {
+    const response = await fetch(`${STITCH_API_BASE}/clipboard-image`);
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload?.success) {
+      throw new Error(payload?.error || `本地剪贴板接口返回 ${response.status}`);
+    }
+    await setStitchImageFromDataUrl(
+      preferredSlot,
+      `data:${payload.mimeType || 'image/png'};base64,${payload.image}`,
+      'clipboard.png'
+    );
+  } catch (error) {
+    setStitchMeta(`粘贴失败：${error.message || error}`, true);
+  } finally {
+    stitchState.localPasteInFlight = false;
+  }
+}
+
+async function setStitchImageFromFile(slot, file) {
+  if (!file) return;
+  const dataUrl = await fileToDataUrl(file);
+  await setStitchImageFromDataUrl(slot, dataUrl, file.name || `${slot}.png`);
+}
+
+async function setStitchImageFromDataUrl(slot, dataUrl, name) {
+  const record = {
+    dataUrl,
+    base64: dataUrl.split(',')[1],
+    name,
+  };
+
+  stitchState[slot] = record;
+  stitchState.result = null;
+  updateStitchPreview(slot, dataUrl);
+  clearStitchResult();
+  setStitchActiveSlot(slot === 'background' ? 'crop' : 'background');
+  setStitchMeta('两张图准备好后点击拼接。');
+  refreshStitchControls();
+}
+
+function updateStitchPreview(slot, dataUrl) {
+  const drop = slot === 'background' ? stitchOverlay.backgroundDrop : stitchOverlay.cropDrop;
+  const preview = slot === 'background' ? stitchOverlay.backgroundPreview : stitchOverlay.cropPreview;
+  preview.src = dataUrl;
+  drop.classList.add('has-image');
+}
+
+async function runStitchOverlay() {
+  if (!stitchState.background || !stitchState.crop) return;
+
+  setStitchBusy(true);
+  setStitchMeta('正在匹配特征点并融合图块。');
+
+  try {
+    const response = await fetch(`${STITCH_API_BASE}/stitch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        background: stitchState.background.base64,
+        crop: stitchState.crop.base64,
+        ratio: Number(stitchOverlay.ratioInput.value),
+      }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload?.success) {
+      throw new Error(payload?.error || `本地服务返回 ${response.status}`);
+    }
+
+    const dataUrl = `data:${payload.mimeType || 'image/png'};base64,${payload.image}`;
+    stitchState.result = {
+      dataUrl,
+      base64: payload.image,
+      mimeType: payload.mimeType || 'image/png',
+      info: payload.info || {},
+    };
+
+    stitchOverlay.resultPreview.src = dataUrl;
+    stitchOverlay.resultStage.classList.add('has-image');
+    stitchOverlay.copyButton.disabled = false;
+    stitchOverlay.downloadButton.disabled = false;
+    setStitchInfoMeta(stitchState.result.info);
+  } catch (error) {
+    stitchState.result = null;
+    setStitchMeta(error.message || String(error), true);
+    refreshStitchControls();
+  } finally {
+    setStitchBusy(false);
+  }
+}
+
+async function copyStitchResult() {
+  if (!stitchState.result) return;
+
+  try {
+    const blob = await base64ToBlob(stitchState.result.base64, stitchState.result.mimeType);
+    if (navigator.clipboard && window.ClipboardItem) {
+      await navigator.clipboard.write([
+        new ClipboardItem({ [stitchState.result.mimeType]: blob }),
+      ]);
+    } else {
+      await copyStitchResultViaLocalServer();
+    }
+    showStitchCopySuccess();
+  } catch (error) {
+    try {
+      await copyStitchResultViaLocalServer();
+      showStitchCopySuccess();
+    } catch (fallbackError) {
+      setStitchMeta(`复制失败：${fallbackError.message || error.message}`, true);
+    }
+  }
+}
+
+async function copyStitchResultViaLocalServer() {
+  const response = await fetch(`${STITCH_API_BASE}/copy`, {
+    method: 'POST',
+    body: stitchState.result.base64,
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(payload?.error || `本地复制接口返回 ${response.status}`);
+  }
+}
+
+function downloadStitchResult() {
+  if (!stitchState.result) return;
+  const link = document.createElement('a');
+  link.href = stitchState.result.dataUrl;
+  link.download = `stitch_result_${Date.now()}.png`;
+  document.documentElement.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function showStitchCopySuccess() {
+  stitchOverlay.badge.classList.add('is-visible');
+  if (stitchState.copyTimer) clearTimeout(stitchState.copyTimer);
+  stitchState.copyTimer = setTimeout(() => {
+    stitchOverlay.badge.classList.remove('is-visible');
+  }, 1300);
+}
+
+function clearStitchResult() {
+  stitchOverlay.resultPreview.removeAttribute('src');
+  stitchOverlay.resultStage.classList.remove('has-image');
+  stitchOverlay.copyButton.disabled = true;
+  stitchOverlay.downloadButton.disabled = true;
+  stitchOverlay.badge.classList.remove('is-visible');
+}
+
+function refreshStitchControls() {
+  stitchOverlay.stitchButton.disabled = !(stitchState.background && stitchState.crop);
+}
+
+function setStitchBusy(isBusy) {
+  stitchOverlay.stitchButton.disabled = isBusy || !(stitchState.background && stitchState.crop);
+  stitchOverlay.stitchButton.textContent = isBusy ? '拼接中' : '拼接';
+}
+
+function setStitchInfoMeta(info) {
+  const bbox = Array.isArray(info.placed_bbox) ? info.placed_bbox.join(', ') : '未知';
+  setStitchMeta(
+    `匹配点 ${info.good_matches ?? '-'}，RANSAC 内点 ${info.ransac_inliers ?? '-'}，` +
+    `输出 ${info.width ?? '-'}×${info.height ?? '-'}，区域 ${bbox}。`
+  );
+}
+
+function setStitchMeta(text, isError = false) {
+  if (!stitchOverlay) return;
+  stitchOverlay.meta.textContent = text;
+  stitchOverlay.meta.classList.toggle('is-error', isError);
+}
+
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function base64ToBlob(base64, mimeType) {
+  const response = await fetch(`data:${mimeType};base64,${base64}`);
+  return response.blob();
 }
