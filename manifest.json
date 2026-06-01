@@ -4,7 +4,7 @@
   "version": "1.6.0",
   "description": "鼠标悬停图片 Ctrl+C 快捷复制，并提供页面内悬浮图块自动拼接工具。",
   "icons": {
-    "128": "icon.png"
+    "128": "assets/icon.png"
   },
   "action": {
     "default_title": "打开悬浮拼接工具"
@@ -27,13 +27,13 @@
     }
   },
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "extension/background.js"
   },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["content.js"],
-      "css": ["styles.css"],
+      "js": ["extension/content.js"],
+      "css": ["extension/styles.css"],
       "all_frames": true,
       "match_about_blank": true
     }

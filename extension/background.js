@@ -28,7 +28,7 @@ async function sendToggleMessage(tabId) {
   } catch (error) {
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ['content.js'],
+      files: ['extension/content.js'],
     });
     await chrome.tabs.sendMessage(tabId, { action: 'toggleStitchOverlay' });
   }

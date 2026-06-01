@@ -1,5 +1,7 @@
 __pycache__/
 *.py[cod]
 server.log
+logs/*.log
+native/*.log
 .DS_Store
 Thumbs.db
