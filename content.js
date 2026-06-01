@@ -249,6 +249,7 @@ const stitchState = {
   background: null,
   crop: null,
   result: null,
+  comparePercent: 50,
   copyTimer: null,
   pasteHandledAt: 0,
   localPasteInFlight: false,
@@ -484,6 +485,36 @@ function createStitchOverlay() {
         border-radius: 8px;
         background: #161816;
       }
+      .compare-layer {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        opacity: 0;
+      }
+      .result-stage.has-image .compare-layer { opacity: 1; }
+      .compare-layer.overlay {
+        width: 50%;
+        border-right: 2px solid #b7ff4a;
+      }
+      .compare-layer img {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+      }
+      .compare-range {
+        position: absolute;
+        left: 10px;
+        right: 10px;
+        bottom: 10px;
+        z-index: 3;
+        width: calc(100% - 20px);
+        accent-color: #b7ff4a;
+        opacity: 0;
+        transition: opacity 140ms ease;
+      }
+      .result-stage.has-image .compare-range { opacity: 1; }
       .empty {
         position: absolute;
         inset: 0;
@@ -555,7 +586,13 @@ function createStitchOverlay() {
           </div>
           <div class="result-stage">
             <span class="slot-dot result-dot" aria-hidden="true"></span>
-            <img class="result-preview" alt="">
+            <div class="compare-layer base">
+              <img class="result-base-preview" alt="">
+            </div>
+            <div class="compare-layer overlay">
+              <img class="result-overlay-preview" alt="">
+            </div>
+            <input class="compare-range" type="range" min="0" max="100" value="50" aria-label="分割图显示比例">
             <p class="empty">结果会显示在这里</p>
           </div>
           <p class="meta">鼠标移到左/右区域后直接 Ctrl+V。</p>
@@ -587,7 +624,10 @@ function createStitchOverlay() {
     stitchButton: shadow.querySelector('.stitch-button'),
     resultStage: shadow.querySelector('.result-stage'),
     resultDot: shadow.querySelector('.result-dot'),
-    resultPreview: shadow.querySelector('.result-preview'),
+    resultBasePreview: shadow.querySelector('.result-base-preview'),
+    resultOverlayPreview: shadow.querySelector('.result-overlay-preview'),
+    resultOverlayLayer: shadow.querySelector('.compare-layer.overlay'),
+    compareRange: shadow.querySelector('.compare-range'),
     meta: shadow.querySelector('.meta'),
     copyButton: shadow.querySelector('.copy-button'),
     downloadButton: shadow.querySelector('.download-button'),
@@ -633,6 +673,9 @@ function bindStitchOverlayEvents(ui) {
 
   ui.ratioInput.addEventListener('input', () => {
     ui.ratioValue.value = Number(ui.ratioInput.value).toFixed(2);
+  });
+  ui.compareRange.addEventListener('input', () => {
+    setComparePercent(Number(ui.compareRange.value));
   });
 
   ui.stitchButton.addEventListener('click', runStitchOverlay);
@@ -767,12 +810,16 @@ async function runStitchOverlay() {
     stitchState.result = {
       dataUrl,
       base64: payload.image,
+      overlayDataUrl: `data:${payload.mimeType || 'image/png'};base64,${payload.overlay}`,
+      overlayBase64: payload.overlay,
       mimeType: payload.mimeType || 'image/png',
       info: payload.info || {},
     };
 
-    stitchOverlay.resultPreview.src = dataUrl;
+    stitchOverlay.resultBasePreview.src = stitchState.background.dataUrl;
+    stitchOverlay.resultOverlayPreview.src = stitchState.result.overlayDataUrl;
     stitchOverlay.resultStage.classList.add('has-image');
+    setComparePercent(stitchState.comparePercent);
     stitchOverlay.copyButton.disabled = false;
     stitchOverlay.downloadButton.disabled = false;
     setStitchInfoMeta(stitchState.result.info);
@@ -838,11 +885,20 @@ function showStitchCopySuccess() {
 }
 
 function clearStitchResult() {
-  stitchOverlay.resultPreview.removeAttribute('src');
+  stitchOverlay.resultBasePreview.removeAttribute('src');
+  stitchOverlay.resultOverlayPreview.removeAttribute('src');
   stitchOverlay.resultStage.classList.remove('has-image');
   stitchOverlay.copyButton.disabled = true;
   stitchOverlay.downloadButton.disabled = true;
   stitchOverlay.resultDot.classList.remove('is-green');
+}
+
+function setComparePercent(value) {
+  const percent = Math.min(100, Math.max(0, Number.isFinite(value) ? value : 50));
+  stitchState.comparePercent = percent;
+  if (!stitchOverlay) return;
+  stitchOverlay.compareRange.value = String(percent);
+  stitchOverlay.resultOverlayLayer.style.width = `${percent}%`;
 }
 
 function refreshStitchControls() {

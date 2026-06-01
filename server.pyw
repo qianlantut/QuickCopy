@@ -78,6 +78,14 @@ def encode_png_base64(img_bgr):
     return base64.b64encode(buf.tobytes()).decode("ascii")
 
 
+def encode_overlay_png_base64(info):
+    overlay_bgra = np.dstack([info["warped_bgr"], info["alpha"]])
+    ok, buf = cv2.imencode(".png", overlay_bgra)
+    if not ok:
+        raise RuntimeError("分割图层 PNG 编码失败。")
+    return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
 def clean_stitch_info(info, result_bgr):
     h, w = result_bgr.shape[:2]
     return {
@@ -217,6 +225,7 @@ class ClipboardHandler(BaseHTTPRequestHandler):
                 response = {
                     "success": True,
                     "image": result_base64,
+                    "overlay": encode_overlay_png_base64(info),
                     "mimeType": "image/png",
                     "info": clean_stitch_info(info, result_bgr),
                 }
