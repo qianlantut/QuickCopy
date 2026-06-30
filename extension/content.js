@@ -61,7 +61,7 @@ window.addEventListener('resize', () => {
 document.addEventListener('keydown', (e) => {
   const isCopyKey = (e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'c' || e.code === 'KeyC');
 
-  if (isCopyKey && activeCopyTarget) {
+  if (isCopyKey && activeCopyTarget && isCopyTargetUnderPointer(activeCopyTarget)) {
     console.log('[图片快捷复制] ✅ 检测到 Ctrl+C，启动双线分发策略');
     e.preventDefault();
     e.stopPropagation();
@@ -74,6 +74,13 @@ document.addEventListener('keydown', (e) => {
     copyPageImageTarget(activeCopyTarget);
   }
 }, true);
+
+function isCopyTargetUnderPointer(target) {
+  if (target.type === 'page') return hoveredImage === target.element;
+  if (target.type !== 'stitch') return false;
+  if (target.slot === 'result') return stitchState.pointerInsideResult;
+  return stitchState.pointerPasteSlot === target.slot;
+}
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'toggleStitchOverlay') {
@@ -119,17 +126,17 @@ function fallbackToLocalServer(pngPromise, img) {
     
     console.log(`[本地通道] 正在发送图片数据至 127.0.0.1:5005... (长度: ${base64.length})`);
     
-    return fetch('http://127.0.0.1:5005/copy', {
+    return callLocalApi('/copy', {
       method: 'POST',
-      body: base64
+      body: base64,
     });
   }).then(response => {
     if (!response) return;
-    if (response.ok) {
+    if (response.payload?.success) {
       console.log('[本地通道] 🎉 本地 Python 服务写入剪贴板成功！');
       triggerSuccessFeedback(img);
     } else {
-      console.error('[本地通道] ❌ 本地 Python 服务返回错误状态码:', response.status);
+      console.error('[本地通道] ❌ 本地 Python 服务返回错误:', response.payload?.error || response.status);
       alert("HTTP 跨域拷贝失败：请确保已经运行了本地的 server.py 脚本！");
     }
   }).catch(err => {
@@ -259,7 +266,6 @@ function blobToBase64(blob) {
 }
 
 // ==================== 页面内悬浮拼接工具 ====================
-const STITCH_API_BASE = 'http://127.0.0.1:5005';
 let stitchOverlay = null;
 
 const stitchState = {
@@ -267,6 +273,7 @@ const stitchState = {
   activeSlot: 'background',
   pointerInside: false,
   pointerInsideResult: false,
+  pointerPasteSlot: null,
   background: null,
   crop: null,
   result: null,
@@ -279,13 +286,17 @@ const stitchState = {
 
 document.addEventListener('paste', async (event) => {
   if (!isStitchOverlayVisible()) return;
+
+  const pasteSlot = getActiveStitchPasteSlot();
+  if (!pasteSlot) return;
+
   event.preventDefault();
   event.stopPropagation();
   stitchState.pasteHandledAt = Date.now();
 
   const items = [...(event.clipboardData?.items || [])];
   const imageItem = items.find(entry => entry.type.startsWith('image/'));
-  await pasteIntoStitchSlot(imageItem ? imageItem.getAsFile() : null);
+  await pasteIntoStitchSlot(imageItem ? imageItem.getAsFile() : null, pasteSlot);
 }, true);
 
 document.addEventListener('keydown', (event) => {
@@ -295,9 +306,12 @@ document.addEventListener('keydown', (event) => {
   const ctrlOrMeta = event.ctrlKey || event.metaKey;
 
   if (ctrlOrMeta && key === 'v') {
+    const pasteSlot = getActiveStitchPasteSlot();
+    if (!pasteSlot) return;
+
     window.setTimeout(() => {
       if (Date.now() - stitchState.pasteHandledAt < 350) return;
-      pasteFromWindowsClipboard().catch(() => {});
+      pasteFromWindowsClipboard(pasteSlot).catch(() => {});
     }, 80);
     return;
   }
@@ -308,13 +322,28 @@ function isStitchOverlayVisible() {
   return Boolean(stitchOverlay?.host?.isConnected && stitchState.visible);
 }
 
+function getActiveStitchPasteSlot() {
+  const slot = stitchState.pointerPasteSlot;
+  return slot === 'background' || slot === 'crop' ? slot : null;
+}
+
 function toggleStitchOverlay() {
   if (!stitchOverlay) createStitchOverlay();
-  stitchState.visible = !stitchState.visible;
-  stitchOverlay.host.style.display = stitchState.visible ? 'block' : 'none';
+  setStitchOverlayVisible(!stitchState.visible);
   if (stitchState.visible) {
     setStitchActiveSlot(stitchState.activeSlot);
     setStitchMeta('鼠标移到左/右区域后直接 Ctrl+V。');
+  }
+}
+
+function setStitchOverlayVisible(isVisible) {
+  stitchState.visible = isVisible;
+  stitchOverlay.host.style.display = isVisible ? 'block' : 'none';
+  if (!isVisible) {
+    stitchState.pointerInside = false;
+    stitchState.pointerInsideResult = false;
+    stitchState.pointerPasteSlot = null;
+    clearStitchCopyTarget();
   }
 }
 
@@ -658,11 +687,13 @@ function createStitchOverlay() {
 }
 
 function bindStitchOverlayEvents(ui) {
-  ui.close.addEventListener('click', () => {
-    stitchState.visible = false;
-    ui.host.style.display = 'none';
-    stitchState.pointerInside = false;
-    stitchState.pointerInsideResult = false;
+  ui.close.addEventListener('pointerdown', (event) => {
+    event.stopPropagation();
+  });
+  ui.close.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setStitchOverlayVisible(false);
   });
 
   ui.panel.addEventListener('mouseenter', () => {
@@ -672,6 +703,7 @@ function bindStitchOverlayEvents(ui) {
   ui.panel.addEventListener('mouseleave', () => {
     stitchState.pointerInside = false;
     stitchState.pointerInsideResult = false;
+    stitchState.pointerPasteSlot = null;
     clearStitchCopyTarget();
   });
   ui.resultStage.addEventListener('mouseenter', () => {
@@ -688,14 +720,19 @@ function bindStitchOverlayEvents(ui) {
 
   for (const zone of ui.zones) {
     zone.addEventListener('mouseenter', () => {
+      stitchState.pointerPasteSlot = zone.dataset.slot;
       setStitchActiveSlot(zone.dataset.slot);
       setStitchCopyTarget(zone.dataset.slot);
     });
     zone.addEventListener('pointermove', () => {
+      stitchState.pointerPasteSlot = zone.dataset.slot;
       setStitchActiveSlot(zone.dataset.slot);
       setStitchCopyTarget(zone.dataset.slot);
     });
-    zone.addEventListener('mouseleave', () => clearStitchCopyTarget(zone.dataset.slot));
+    zone.addEventListener('mouseleave', () => {
+      if (stitchState.pointerPasteSlot === zone.dataset.slot) stitchState.pointerPasteSlot = null;
+      clearStitchCopyTarget(zone.dataset.slot);
+    });
     zone.addEventListener('click', () => setStitchActiveSlot(zone.dataset.slot));
     zone.addEventListener('dblclick', () => {
       setStitchActiveSlot(zone.dataset.slot);
@@ -704,9 +741,13 @@ function bindStitchOverlayEvents(ui) {
     zone.addEventListener('dragover', (event) => {
       event.preventDefault();
       zone.classList.add('is-dragging');
+      stitchState.pointerPasteSlot = zone.dataset.slot;
       setStitchActiveSlot(zone.dataset.slot);
     });
-    zone.addEventListener('dragleave', () => zone.classList.remove('is-dragging'));
+    zone.addEventListener('dragleave', () => {
+      zone.classList.remove('is-dragging');
+      if (stitchState.pointerPasteSlot === zone.dataset.slot) stitchState.pointerPasteSlot = null;
+    });
     zone.addEventListener('drop', async (event) => {
       event.preventDefault();
       zone.classList.remove('is-dragging');
@@ -780,6 +821,7 @@ function bindOverlayDrag(ui) {
   let drag = null;
 
   handle.addEventListener('pointerdown', (event) => {
+    if (event.target.closest?.('button, input, textarea, select, a')) return;
     drag = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -818,8 +860,8 @@ function chooseStitchPasteSlot() {
   return stitchState.activeSlot;
 }
 
-async function pasteIntoStitchSlot(file) {
-  const slot = chooseStitchPasteSlot();
+async function pasteIntoStitchSlot(file, preferredSlot = chooseStitchPasteSlot()) {
+  const slot = preferredSlot;
   if (file) {
     await setStitchImageFromFile(slot, file);
     return;
@@ -831,10 +873,9 @@ async function pasteFromWindowsClipboard(preferredSlot = chooseStitchPasteSlot()
   if (stitchState.localPasteInFlight) return;
   stitchState.localPasteInFlight = true;
   try {
-    const response = await fetch(`${STITCH_API_BASE}/clipboard-image`);
-    const payload = await response.json().catch(() => null);
-    if (!response.ok || !payload?.success) {
-      throw new Error(payload?.error || `本地剪贴板接口返回 ${response.status}`);
+    const payload = await callLocalJson('/clipboard-image');
+    if (!payload?.success) {
+      throw new Error(payload?.error || '本地剪贴板接口返回失败');
     }
     await setStitchImageFromDataUrl(
       preferredSlot,
@@ -882,10 +923,10 @@ async function runStitchOverlay() {
   if (!stitchState.background || !stitchState.crop) return;
 
   setStitchBusy(true);
-  setStitchMeta('正在匹配特征点并融合图块。');
+  setStitchMeta('正在匹配特征点并叠放图块。');
 
   try {
-    const response = await fetch(`${STITCH_API_BASE}/stitch`, {
+    const payload = await callLocalJson('/stitch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -894,9 +935,8 @@ async function runStitchOverlay() {
         ratio: Number(stitchOverlay.ratioInput.value),
       }),
     });
-    const payload = await response.json().catch(() => null);
-    if (!response.ok || !payload?.success) {
-      throw new Error(payload?.error || `本地服务返回 ${response.status}`);
+    if (!payload?.success) {
+      throw new Error(payload?.error || '本地服务返回失败');
     }
 
     const dataUrl = `data:${payload.mimeType || 'image/png'};base64,${payload.image}`;
@@ -956,13 +996,12 @@ async function copyStitchTarget(target) {
 }
 
 async function copyStitchBase64ViaLocalServer(base64) {
-  const response = await fetch(`${STITCH_API_BASE}/copy`, {
+  const payload = await callLocalJson('/copy', {
     method: 'POST',
     body: base64,
   });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(payload?.error || `本地复制接口返回 ${response.status}`);
+  if (!payload?.success) {
+    throw new Error(payload?.error || '本地复制接口返回失败');
   }
 }
 
@@ -1079,4 +1118,31 @@ function fileToDataUrl(file) {
 async function base64ToBlob(base64, mimeType) {
   const response = await fetch(`data:${mimeType};base64,${base64}`);
   return response.blob();
+}
+
+function callLocalApi(path, options = {}) {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage({
+      action: 'localApi',
+      path,
+      method: options.method || 'GET',
+      headers: options.headers || {},
+      body: options.body,
+    }, (response) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      if (!response?.success) {
+        reject(new Error(response?.error || '本地服务连接失败'));
+        return;
+      }
+      resolve(response);
+    });
+  });
+}
+
+async function callLocalJson(path, options = {}) {
+  const response = await callLocalApi(path, options);
+  return response.payload;
 }

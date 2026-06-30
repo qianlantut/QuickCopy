@@ -12,8 +12,9 @@ Chrome 本地解压扩展，包含网页图片快捷复制和页面内悬浮拼�
 
 ## 使用
 
-1. 安装依赖：`python -m pip install -r native/requirements.txt`
-2. 启动本地服务：双击 `scripts/start_server_silent.vbs`
-3. 在 `chrome://extensions` 加载项目根目录。
-4. 普通网页图片 hover 后按 `Ctrl+C` 复制。
-5. 按 `Ctrl+Shift+Y` 打开悬浮拼接工具。
+1. 双击 `scripts/install_all.bat`，自动检查 Python、安装依赖、设置开机自启并启动本地服务。
+2. 在 `chrome://extensions` 加载项目根目录。
+3. 普通网页图片 hover 后按 `Ctrl+C` 复制。
+4. 按 `Ctrl+Shift+Y` 打开悬浮拼接工具。
+
+如果只需要手动启动或修复本地服务，可以双击 `scripts/start_server_silent.vbs`。

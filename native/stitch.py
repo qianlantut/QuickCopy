@@ -2,7 +2,7 @@
 Automatic image block stitching.
 
 The edited crop is matched back onto the background with SIFT features,
-RANSAC homography, and seamless blending.
+RANSAC homography, and direct overlay.
 """
 
 import cv2
@@ -49,15 +49,90 @@ def _detect_and_match(crop_gray, bg_gray, ratio=0.75, max_features=4000):
     return src_pts, dst_pts, len(good)
 
 
-def _seamless_or_alpha(bg, warped, mask, center):
-    try:
-        eroded = cv2.erode(mask, np.ones((3, 3), np.uint8), iterations=1)
-        return cv2.seamlessClone(warped, bg, eroded, center, cv2.NORMAL_CLONE)
-    except cv2.error:
-        blur = cv2.GaussianBlur(mask, (0, 0), sigmaX=3)
-        alpha = (blur.astype(np.float32) / 255.0)[..., None]
-        out = warped.astype(np.float32) * alpha + bg.astype(np.float32) * (1 - alpha)
-        return out.astype(np.uint8)
+def _projected_size(homography, width, height):
+    corners = np.float32([
+        [0, 0],
+        [width, 0],
+        [width, height],
+        [0, height],
+    ]).reshape(-1, 1, 2)
+    projected = cv2.perspectiveTransform(corners, homography).reshape(-1, 2)
+    projected_width = (
+        np.linalg.norm(projected[1] - projected[0])
+        + np.linalg.norm(projected[2] - projected[3])
+    ) / 2
+    projected_height = (
+        np.linalg.norm(projected[3] - projected[0])
+        + np.linalg.norm(projected[2] - projected[1])
+    ) / 2
+    return max(projected_width, 1), max(projected_height, 1)
+
+
+def _prepare_crop_for_warp(crop, homography, projected_width, projected_height):
+    crop_h, crop_w = crop.shape[:2]
+    projected_scale = max(projected_width / crop_w, projected_height / crop_h)
+    if projected_scale >= 0.75:
+        return crop, homography
+
+    pre_scale = min(1.0, max(projected_scale * 1.5, 0.05))
+    resized_w = max(1, int(round(crop_w * pre_scale)))
+    resized_h = max(1, int(round(crop_h * pre_scale)))
+    resized = cv2.resize(crop, (resized_w, resized_h), interpolation=cv2.INTER_AREA)
+    scale_to_original = np.array(
+        [
+            [1.0 / pre_scale, 0, 0],
+            [0, 1.0 / pre_scale, 0],
+            [0, 0, 1],
+        ],
+        dtype=np.float64,
+    )
+    return resized, homography @ scale_to_original
+
+
+def _warp_crop_antialiased(crop, homography, output_size):
+    projected_width, projected_height = _projected_size(
+        homography,
+        crop.shape[1],
+        crop.shape[0],
+    )
+    crop_for_warp, adjusted_homography = _prepare_crop_for_warp(
+        crop,
+        homography,
+        projected_width,
+        projected_height,
+    )
+    warped = cv2.warpPerspective(
+        crop_for_warp,
+        adjusted_homography,
+        output_size,
+        flags=cv2.INTER_LANCZOS4,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0),
+    )
+    alpha_src = np.full(crop_for_warp.shape[:2], 255, np.uint8)
+    alpha = cv2.warpPerspective(
+        alpha_src,
+        adjusted_homography,
+        output_size,
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    return warped, alpha
+
+
+def _direct_overlay(bg, warped, alpha):
+    result = bg.copy()
+    full = alpha >= 255
+    partial = (alpha > 0) & (alpha < 255)
+    result[full] = warped[full]
+    if np.any(partial):
+        blend = (alpha[partial].astype(np.float32) / 255.0)[:, None]
+        result[partial] = (
+            warped[partial].astype(np.float32) * blend
+            + bg[partial].astype(np.float32) * (1.0 - blend)
+        ).round().clip(0, 255).astype(np.uint8)
+    return result
 
 
 def stitch(background_bgr: np.ndarray, crop_bgr: np.ndarray, ratio: float = 0.75):
@@ -80,18 +155,13 @@ def stitch(background_bgr: np.ndarray, crop_bgr: np.ndarray, ratio: float = 0.75
         raise StitchError(f"RANSAC 内点过少（{n_inliers} 个），定位不可靠。")
 
     bg_h, bg_w = bg.shape[:2]
-    warped = cv2.warpPerspective(crop, H, (bg_w, bg_h))
-
-    white = np.full(crop.shape[:2], 255, np.uint8)
-    warped_mask = cv2.warpPerspective(white, H, (bg_w, bg_h))
-    warped_mask = (warped_mask > 0).astype(np.uint8) * 255
+    warped, warped_mask = _warp_crop_antialiased(crop, H, (bg_w, bg_h))
 
     if warped_mask.sum() == 0:
         raise StitchError("图块投影后落在背景之外，定位失败。")
 
     ys, xs = np.where(warped_mask > 0)
-    center = (int((xs.min() + xs.max()) / 2), int((ys.min() + ys.max()) / 2))
-    result = _seamless_or_alpha(bg, warped, warped_mask, center)
+    result = _direct_overlay(bg, warped, warped_mask)
 
     info = {
         "good_matches": n_good,

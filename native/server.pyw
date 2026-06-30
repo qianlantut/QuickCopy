@@ -4,7 +4,7 @@ import json
 import sys
 import os
 import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.dont_write_bytecode = True
 
@@ -158,6 +158,7 @@ class ClipboardHandler(BaseHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        self.send_header('Content-Length', '0')
         self.end_headers()
 
     def send_json(self, status, payload):
@@ -170,7 +171,13 @@ class ClipboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path == '/clipboard-image':
+        if self.path in ('/', '/health'):
+            self.send_json(200, {
+                "success": True,
+                "service": "image-copy-stitch",
+                "status": "ok",
+            })
+        elif self.path == '/clipboard-image':
             try:
                 image_base64 = get_clipboard_png_base64()
                 self.send_json(200, {
@@ -182,8 +189,7 @@ class ClipboardHandler(BaseHTTPRequestHandler):
                 print(f"[ERR] 读取剪贴板图片失败: {e}")
                 self.send_json(404, {"success": False, "error": str(e)})
         else:
-            self.send_response(404)
-            self.end_headers()
+            self.send_json(404, {"success": False, "error": "接口不存在。"})
 
     def do_POST(self):
         if self.path == '/copy':
@@ -242,8 +248,7 @@ class ClipboardHandler(BaseHTTPRequestHandler):
                 print(f"[ERR] 拼接处理失败: {e}")
                 self.send_json(500, {"success": False, "error": f"出错了：{e}"})
         else:
-            self.send_response(404)
-            self.end_headers()
+            self.send_json(404, {"success": False, "error": "接口不存在。"})
 
     def log_message(self, format, *args):
         # 屏蔽自带的 HTTP 日志，保持我们自定义日志的干净
@@ -251,7 +256,8 @@ class ClipboardHandler(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     PORT = 5005
-    server = HTTPServer(('127.0.0.1', PORT), ClipboardHandler)
+    server = ThreadingHTTPServer(('127.0.0.1', PORT), ClipboardHandler)
+    server.daemon_threads = True
     print(f"[START] 图片快捷复制与拼接服务已启动 (端口: {PORT})")
     try:
         server.serve_forever()
